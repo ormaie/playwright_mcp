@@ -162,6 +162,7 @@ function rich(text){
 const VERB = {
   browser_navigate:['Navigating','Navigated'], browser_click:['Clicking','Clicked'],
   browser_click_at:['Clicking','Clicked'],     browser_drag:['Drawing','Drew'],
+  browser_pass_cloudflare:['Passing Cloudflare','Passed Cloudflare'],
   browser_type:['Typing','Typed'],
   browser_press_key:['Pressing','Pressed'],    browser_read_text:['Reading','Read'],
   browser_read_html:['Reading','Read'],        browser_snapshot:['Inspecting','Inspected'],

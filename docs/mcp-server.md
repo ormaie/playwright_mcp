@@ -168,6 +168,7 @@ a browser gets when nobody says anything.
 `browser_navigate`, `browser_read_text`, `browser_snapshot`, `browser_read_html`,
 `browser_take_screenshot`, `browser_watch`, `browser_click`, `browser_click_at`,
 `browser_drag`, `browser_type`, `browser_select_option`, `browser_press_key`,
+`browser_pass_cloudflare`,
 `browser_upload_files`, `browser_evaluate`,
 `browser_network`, `browser_network_clear`.
 
@@ -434,6 +435,7 @@ so.
 |---|---|---|
 | `browser_click` | `selector` | Clicks the first element matching a CSS selector, scrolling it into view and waiting for it to be clickable. The pointer approaches, hovers, presses and releases, the way a hand does. |
 | `browser_click_at` | `x`, `y`, `hold_seconds` (default 0) | Clicks a viewport coordinate instead of a selector: moves the pointer there, presses, holds if asked, releases, and returns a screenshot taken right after. For a slider track, a canvas-drawn challenge, a precise point inside a wider element. |
+| `browser_pass_cloudflare` | `max_attempts` (default 3), `timeout_ms` (default 20000), both optional | Passes a Cloudflare "Just a moment..." / Turnstile challenge: measures the widget's mount box, clicks the checkbox with the real pointer (left edge +28 px, vertically centred), and polls until the page leaves the challenge; retries up to `max_attempts`. `timeout_ms` bounds the wait after one click. Answers JSON with `status` (`passed`, `no_challenge`, `failed`), `attempts`, `url`, `title` and `elapsed_ms`. |
 | `browser_type` | `selector`, `text` | Types into a field, replacing whatever it holds: every character is a real key at the browser's human pace, after the pause a person takes once the field has the focus. The answer says what the field kept: all of it, the start a maxlength allowed, the text as the page reformatted it, nothing because the page took it out (a chip field), or one character because the page moved the focus on (a code split across boxes). Nothing is typed twice on its own. A text that takes longer than one answer may wait goes on typing in the background: actions on that browser are refused with how far it has got, reads still work, and `browser_status` says when it is done. |
 | `browser_select_option` | `selector`, `value` | Chooses an option in a `<select>`, by its visible label or by its value. |
 | `browser_upload_files` | `selector`, `paths` | Attaches local files to a file input the way a person picks them: the input, or the button or label that opens its chooser, is clicked with the real pointer and the chooser is answered with `paths`. A hidden input is opened by clicking its label, and one with no label is refused with a request for the button that opens it: a hidden input is never fed files no click opened. The chooser is answered after the time a person takes to pick a file. Off unless `INVISIBLE_MCP_UPLOAD_DIRS` names the directories files may come from (absolute, separated by `:`, `;` on Windows); a path must be a regular file inside one of them, under no hidden directory, at most 50 MB, and on Windows never an alternate data stream (`a.pdf:Zone.Identifier`). The private copies sent to the browser are removed when it closes. |

@@ -59,6 +59,8 @@ def summarise(name: str, args: dict | None) -> str:
         hold = args.get("hold_seconds") or 0
         at = "%s,%s" % (args.get("x"), args.get("y"))
         return at + (" hold %ss" % hold if hold else "") + where
+    if name == "browser_pass_cloudflare":
+        return ("Cloudflare challenge" + where).strip()
     if name == "browser_type":
         # ⛔ A PASSWORD IS NOT A STEP DESCRIPTION. `Typed #passcode-input <-
         # 434262` was on screen and in the saved transcript: the line that exists

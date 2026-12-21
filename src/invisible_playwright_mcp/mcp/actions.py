@@ -17,10 +17,12 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import random
 import re
 import shutil
 import stat
 import tempfile
+import time
 from dataclasses import dataclass
 from typing import Optional
 
@@ -1027,6 +1029,241 @@ async def click_at(session, x: float, y: float, hold_seconds: float = 0.0) -> by
     # start before the screenshot, so it reflects the outcome, not the click.
     await page.wait_for_timeout(400)
     return await page.screenshot()
+
+
+#: What a Cloudflare challenge page looks like from inside the page. The
+#: Turnstile checkbox lives in a cross-origin iframe, often under a shadow
+#: root, so no selector in this server reaches it. The hidden response input
+#: does sit in the light DOM; its nearest measured ancestor is the mount box
+#: through which the checkbox is positioned, and the checkbox itself is a
+#: fixed distance from that box's left edge, vertically centred.
+CLOUDFLARE_STATE_JS = r"""() => {
+  const title = document.title || '';
+  const text = (document.body && document.body.innerText) || '';
+  const response = document.querySelector('input[name="cf-turnstile-response"]');
+  const interstitial = /just a moment/i.test(title)
+      || !!document.querySelector('#challenge-form, #challenge-stage, #challenge-running, #cf-challenge-running, .cf-browser-verification')
+      || /performing security verification|verifying you are human|checking your browser|needs to review the security/i.test(text);
+  const measured = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width >= 200 && r.width <= 1400 && r.height >= 45 && r.height <= 130) {
+      return {x: r.x, y: r.y, width: r.width, height: r.height};
+    }
+    return null;
+  };
+  let box = null;
+  let frame = null;
+  if (interstitial || response) {
+    if (response) {
+      let el = response.parentElement;
+      while (el && el !== document.documentElement && !box) {
+        box = measured(el);
+        el = el.parentElement;
+      }
+    }
+    const walk = (root) => {
+      if (!root || !root.querySelectorAll) return false;
+      const frames = root.querySelectorAll('iframe');
+      for (const f of frames) {
+        if ((f.src || '').indexOf('challenges.cloudflare.com') !== -1) {
+          const r = f.getBoundingClientRect();
+          if (r.width > 100 && r.height > 30 && r.width <= 1400) {
+            frame = {x: r.x, y: r.y, width: r.width, height: r.height};
+            return true;
+          }
+        }
+      }
+      const all = root.querySelectorAll('*');
+      for (const el of all) {
+        if (el.shadowRoot && walk(el.shadowRoot)) return true;
+      }
+      return false;
+    };
+    if (!walk(document)) frame = null;
+    // ⛔ NO BLIND DIV SCAN HERE. Before Turnstile mounts, a page-wide search
+    // for "a wide, short box" picked the host-name header (896x50 at y=128)
+    // and clicked empty space for 15 s. With no response input and no frame,
+    // answering box=null makes the caller wait for the widget to exist.
+  }
+  const hit = frame || box;
+  return {
+    challenge: interstitial || !!(response && hit && !response.value),
+    interstitial,
+    box: hit,
+    has_input: !!response,
+    token: !!(response && response.value),
+    url: location.href,
+    title
+  };
+}"""
+
+#: Where the Turnstile checkbox sits inside its measured box: a 24 px square
+#: near the left edge, vertically centred (28 px is its centre, measured on
+#: the standard and the wide widget). Jitter is added at click time so two
+#: passes do not land on the same sub-pixel.
+_CLOUDFLARE_CHECKBOX_X = 28.0
+
+
+async def _cloudflare_state(page):
+    return await page.evaluate(CLOUDFLARE_STATE_JS)
+
+
+async def _read_cloudflare_state(page, tries: int = 3):
+    """Read the state, tolerating a navigation that destroys the context."""
+    for _ in range(tries):
+        try:
+            return await _cloudflare_state(page)
+        except Exception:
+            await page.wait_for_timeout(500)
+    return None
+
+
+def _cloudflare_page_key(state) -> str:
+    """The landing document without its query (a challenge token rides there)."""
+    return ((state or {}).get("url") or "").split("?", 1)[0]
+
+
+def _cloudflare_answer(status: str, attempts: int, state, started: float,
+                       reason: str | None = None) -> str:
+    out = {
+        "status": status,
+        "attempts": attempts,
+        "url": (state or {}).get("url", ""),
+        "title": (state or {}).get("title", ""),
+        "elapsed_ms": int((time.monotonic() - started) * 1000),
+    }
+    if reason:
+        out["reason"] = reason
+    return json.dumps(out)
+
+
+async def _cloudflare_press(page, box) -> None:
+    """One human-paced press on the checkbox of a measured mount box."""
+    x = box["x"] + _CLOUDFLARE_CHECKBOX_X + random.uniform(-1.5, 1.5)
+    y = box["y"] + box["height"] / 2 + random.uniform(-1.5, 1.5)
+    await page.mouse.move(x, y, steps=12)
+    # Hover before pressing: the first press at a checkbox the pointer has
+    # just reached is often only waking the widget; a pause is what a hand does.
+    await page.wait_for_timeout(random.randint(120, 260))
+    await page.mouse.down()
+    await page.wait_for_timeout(random.randint(60, 130))
+    await page.mouse.up()
+
+
+async def pass_cloudflare(session, max_attempts: int = 3, timeout_ms: int = 20000) -> str:
+    """Pass a Cloudflare Turnstile challenge by clicking its checkbox.
+
+    The click is a real pointer sequence at the checkbox centre, computed from
+    the widget's measured mount box. Waits for the challenge to clear after
+    each click and retries up to `max_attempts`; `timeout_ms` bounds the wait
+    after ONE click. Returns JSON with status `passed`, `no_challenge` or
+    `failed`, plus attempts, landed url, title and elapsed_ms. A page that
+    navigates mid-check is read again on its new document instead of being
+    reported as failed.
+    """
+    page = session.page()
+    try:
+        max_attempts = max(1, int(max_attempts))
+    except (TypeError, ValueError):
+        max_attempts = 3
+    try:
+        timeout_ms = max(1000, int(timeout_ms))
+    except (TypeError, ValueError):
+        timeout_ms = 20000
+    started = time.monotonic()
+    attempts = 0
+    saw_challenge = False
+    last = {"url": page.url, "title": ""}
+    reason = "challenge_still_visible"
+
+    for _ in range(max_attempts):
+        state = await _read_cloudflare_state(page)
+        if state is None:
+            continue
+        last = state
+        if not state.get("challenge"):
+            status = "passed" if saw_challenge else "no_challenge"
+            return _cloudflare_answer(status, attempts, state, started)
+        saw_challenge = True
+        box = state.get("box") if state.get("has_input", True) else None
+
+        if not box:
+            # The interstitial can paint a frame before Turnstile mounts.
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                await page.wait_for_timeout(400)
+                try:
+                    state = await _cloudflare_state(page)
+                except Exception:
+                    continue
+                last = state
+                if not state.get("challenge"):
+                    return _cloudflare_answer("passed", attempts, state, started)
+                box = state.get("box") if state.get("has_input", True) else None
+                if box:
+                    break
+        if not box:
+            reason = "widget_not_found"
+            continue
+
+        # A freshly painted widget can be measured before it accepts a click;
+        # clicking within a couple of seconds of the page painting wasted an
+        # attempt on every real run. Give it a human beat, then take its box
+        # again in case it moved while settling.
+        await page.wait_for_timeout(random.randint(2200, 3200))
+        try:
+            settled = await _cloudflare_state(page)
+        except Exception:
+            settled = None
+        if settled is not None:
+            last = settled
+            if not settled.get("challenge"):
+                return _cloudflare_answer("passed", attempts, settled, started)
+            fresh_box = settled.get("box") if settled.get("has_input", True) else None
+            if fresh_box:
+                box = fresh_box
+            else:
+                continue
+
+        attempts += 1
+        click_key = _cloudflare_page_key(state)
+        await _cloudflare_press(page, box)
+
+        # The first press at a fresh Turnstile checkbox often only wakes the
+        # widget; a follow-up about a second later is what makes it verify.
+        # Skip it when the first press already cleared the challenge.
+        await page.wait_for_timeout(random.randint(800, 1200))
+        try:
+            follow = await _cloudflare_state(page)
+        except Exception:
+            follow = None
+        if follow is not None:
+            last = follow
+            if not follow.get("challenge"):
+                return _cloudflare_answer("passed", attempts, follow, started)
+            if (_cloudflare_page_key(follow) == click_key
+                    and follow.get("has_input", True) and follow.get("box")):
+                await _cloudflare_press(page, follow["box"])
+
+        deadline = time.monotonic() + timeout_ms / 1000.0
+        while time.monotonic() < deadline:
+            await page.wait_for_timeout(500)
+            try:
+                state = await _cloudflare_state(page)
+            except Exception:
+                # A navigation is replacing the document; keep waiting for it.
+                continue
+            last = state
+            if not state.get("challenge"):
+                return _cloudflare_answer("passed", attempts, state, started)
+            if _cloudflare_page_key(state) != click_key:
+                # A second challenge on a new document: click that one next
+                # instead of spending the whole timeout watching this one.
+                reason = "next_challenge"
+                break
+
+    return _cloudflare_answer(
+        "failed", attempts, last, started, reason=reason if saw_challenge else "no_widget")
 
 
 async def drag_path(session, strokes: list) -> bytes:

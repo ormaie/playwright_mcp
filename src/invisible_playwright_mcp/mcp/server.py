@@ -711,6 +711,23 @@ async def browser_click_at(x: float, y: float, hold_seconds: float = 0.0,
     return Image(data=png, format="png")
 
 
+@mcp.tool(annotations=_says("Pass Cloudflare challenge", destructive=True))
+async def browser_pass_cloudflare(browser: Browser = None,
+                                  max_attempts: int = 3,
+                                  timeout_ms: int = 20000) -> str:
+    """Pass a Cloudflare "Just a moment..." / Turnstile challenge.
+
+    Detects the interstitial or a visible Turnstile widget, clicks its checkbox
+    with the real pointer (widget mount box: left edge +28 px, vertically
+    centred), then polls until the page leaves the challenge; retries up to
+    max_attempts. Returns JSON: status passed, no_challenge or failed, plus
+    attempts, url, title, elapsed_ms. timeout_ms bounds the wait after one
+    click. Call it after browser_navigate reports a Cloudflare challenge.
+    """
+    return await work.acting(actions.pass_cloudflare, max_attempts=max_attempts,
+                             timeout_ms=timeout_ms, role=browser)
+
+
 @mcp.tool(annotations=_says("Draw a pointer path", destructive=True))
 async def browser_drag(strokes: list[list[list[float]]],
                        browser: Browser = None) -> Image:
