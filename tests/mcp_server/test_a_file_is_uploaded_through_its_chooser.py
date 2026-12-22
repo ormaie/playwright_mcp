@@ -5,7 +5,8 @@ four PDFs, and no tool could answer the file chooser "Add Document" opened.
 browser_evaluate rightly refuses to build the upload in script. The unit tests
 hold the path guard and the shape of the action with a double; the e2e ones
 hold the outcome against a real engine: a visible input, a styled button in
-front of a hidden one, and a page that listens for a trusted change.
+front of a hidden one, a transparent one stretched over its drop zone, and a
+page that listens for a trusted change.
 """
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ import os
 import threading
 
 import pytest
+from invisible_playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from invisible_playwright_mcp.mcp import actions
 
@@ -204,10 +206,11 @@ class _Chooser:
 class _Page:
     """A page whose click opens a chooser or not, and whose target is `target`.
 
-    `label` is what the page answers about a hidden input's labels."""
+    `label` is what the page answers about a hidden input's labels, and `lands`
+    the selectors the engine says the pointer lands on."""
 
-    def __init__(self, target, opens=True, label=None):
-        self.target, self.opens, self.label = target, opens, label
+    def __init__(self, target, opens=True, label=None, lands=()):
+        self.target, self.opens, self.label, self.lands = target, opens, label, lands
         self.calls, self.held = [], None
         self._chooser = None
 
@@ -221,7 +224,13 @@ class _Page:
         self._chooser = asyncio.get_running_loop().create_future()
         return self._chooser
 
-    async def click(self, selector, timeout=None):
+    async def click(self, selector, timeout=None, trial=False):
+        if trial:
+            assert timeout == actions.POINTER_TRIAL_TIMEOUT_MS
+            self.calls.append(("trial", selector))
+            if selector not in self.lands:
+                raise PlaywrightTimeoutError("the event would have landed elsewhere")
+            return
         self.calls.append(("click", selector))
         if self.opens:
             self._chooser.set_result(_Chooser(self, self.target["multiple"]))
@@ -276,7 +285,7 @@ def test_a_button_in_front_of_a_hidden_input_opens_the_chooser(env):
 def test_a_hidden_input_is_opened_by_clicking_its_label(env, label, clicked):
     """Known-bad, the first version: the files were set on the hidden input
     directly, and the page heard `change` on a control no pointer touched."""
-    page = _Page({"file": True, "multiple": False, "shown": False}, label=label)
+    page = _Page({"file": True, "multiple": False, "shown": False, "transparent": False}, label=label)
     out = _upload(page, [str(env / "a.pdf")])
     assert page.calls[0] == ("click", clicked)
     assert [c[0] for c in page.calls] == ["click", "chooser"]
@@ -284,10 +293,37 @@ def test_a_hidden_input_is_opened_by_clicking_its_label(env, label, clicked):
 
 
 def test_a_hidden_input_with_no_label_is_refused_and_nothing_is_copied(env, tmp_path):
-    page = _Page({"file": True, "multiple": False, "shown": False}, label=None)
+    page = _Page({"file": True, "multiple": False, "shown": False, "transparent": False}, label=None)
     with pytest.raises(RuntimeError, match="no label on the page opens it"):
         _upload(page, [str(env / "a.pdf")])
     assert page.calls == []
+    assert os.listdir(tmp_path / "snapshots") == []
+
+
+_LABEL = {"how": "for", "id": "f", "nth": 1, "of": 1}
+_TRANSPARENT = {"file": True, "multiple": False, "shown": False, "transparent": True}
+
+
+@pytest.mark.parametrize("label,lands,tried,clicked", [
+    (_LABEL, ["#f"], ['label[for="f"]', "#f"], "#f"),
+    (_LABEL, ['label[for="f"]', "#f"], ['label[for="f"]'], 'label[for="f"]'),
+    (None, ["#f"], ["#f"], "#f"),
+    (_LABEL, [], ['label[for="f"]', "#f"], 'label[for="f"]'),
+], ids=["over_its_label", "label_above_it", "no_label", "neither_yet"])
+def test_a_transparent_input_is_opened_where_the_pointer_lands(env, label, lands, tried, clicked):
+    """Known-bad: always the label, which the input covers, so every click
+    there is refused as landing elsewhere."""
+    page = _Page(_TRANSPARENT, label=label, lands=lands)
+    out = _upload(page, [str(env / "a.pdf")])
+    assert page.calls[:-1] == [("trial", s) for s in tried] + [("click", clicked)]
+    assert ("its label" in out) == (clicked != "#f"), out
+
+
+def test_a_transparent_input_nothing_reaches_and_no_label_is_refused(env, tmp_path):
+    page = _Page(_TRANSPARENT, label=None, lands=[])
+    with pytest.raises(RuntimeError, match="no label on the page opens it"):
+        _upload(page, [str(env / "a.pdf")])
+    assert page.calls == [("trial", "#f")]
     assert os.listdir(tmp_path / "snapshots") == []
 
 
@@ -335,7 +371,7 @@ def test_several_files_for_a_single_input_attach_nothing(env):
     with pytest.raises(RuntimeError, match="one at a time"):
         _upload(page, two)
     assert page.held is None and page.calls == []
-    page = _Page({"file": True, "multiple": False, "shown": False},
+    page = _Page({"file": True, "multiple": False, "shown": False, "transparent": False},
                  label={"how": "wrap"})
     with pytest.raises(RuntimeError, match="one at a time"):
         _upload(page, two)
@@ -467,6 +503,69 @@ def test_a_hidden_input_with_no_label_is_refused_and_the_page_hears_nothing(url,
         return await session.page().evaluate("JSON.stringify([seen, order])")
 
     assert asyncio.run(_with_browser(url, body)) == "[{},[]]"
+
+
+#: A drop zone with a transparent input stretched over it, four ways. `down` is
+#: what the pointer went down on, `changed` what the page heard from the input.
+ZONES = b"""<!doctype html><html><body>
+<style>.zone {position: relative; width: 300px; height: 60px; margin: 10px}
+.zone input {position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0}
+.zone label {display: block; width: 300px; height: 60px}</style>
+<div class="zone"><label id="over-label" for="over">Drop here</label>
+  <input id="over" type="file"></div>
+<div id="host"></div>
+<div class="zone">Drop files here<input id="bare" type="file"></div>
+<div class="zone"><input id="under" type="file">
+  <label id="under-label" for="under"
+         style="position: relative; z-index: 2; background: #eee">Choose</label></div>
+<script>
+window.down = [];
+window.changed = {};
+document.addEventListener("mousedown",
+                          e => down.push([e.composedPath()[0].id, e.isTrusted]), true);
+const root = host.attachShadow({mode: "open"});
+root.innerHTML = document.querySelector("style").outerHTML
+  + '<div class="zone"><label id="shadow-label" for="shadow">Drop here</label>'
+  + '<input id="shadow" type="file"></div>';
+for (const el of [...document.querySelectorAll("input"), root.querySelector("input")])
+  el.addEventListener("change", e => changed[el.id] =
+      [e.isTrusted, Array.from(el.files, f => f.name)]);
+</script></body></html>"""
+
+
+@pytest.fixture(scope="module")
+def zones():
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(ZONES)
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield "http://127.0.0.1:%d/" % srv.server_port
+    srv.shutdown()
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize("which,pressed", [
+    ("over", "over"), ("shadow", "shadow"), ("bare", "bare"), ("under", "under-label"),
+])
+def test_a_transparent_input_takes_the_file_at_the_first_call(zones, env, which, pressed):
+    async def body(session):
+        out = await actions.upload_files(session, "#" + which, [str(env / "a.pdf")])
+        return out, await session.page().evaluate("JSON.stringify([down, changed])")
+
+    import json
+    out, raw = asyncio.run(_with_browser(zones, body))
+    down, changed = json.loads(raw)
+    assert changed == {which: [True, ["a.pdf"]]}, out
+    assert down == [[pressed, True]], down
+    assert ("its label" in out) == (pressed != which), out
 
 
 # --- the snapshot: what is uploaded is the file that was checked -------------

@@ -780,8 +780,8 @@ async def browser_upload_files(selector: str, paths: list[str],
 
     `selector` is the `<input type=file>` itself, or the button or label that
     opens its chooser: that is clicked with the real pointer and the chooser
-    answered with `paths`. A hidden input is opened through its label; with
-    none, pass the button that opens it. Several files need an input that
+    answered with `paths`. A hidden input is opened by its label or, if see-through,
+    itself; else pass a button. Several files need an input that
     takes several; otherwise upload them one call at a time.
 
     Each path is absolute and names a regular file inside a directory listed

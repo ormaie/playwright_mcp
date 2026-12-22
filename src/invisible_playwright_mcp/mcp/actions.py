@@ -24,6 +24,8 @@ import tempfile
 from dataclasses import dataclass
 from typing import Optional
 
+from invisible_playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
 from . import clean, dialogs, process
 from ..quiet import swallow
 
@@ -1275,6 +1277,10 @@ async def select_option(session, selector: str, value: str, frame=None) -> str:
 # that opens it is clicked instead, and when there is none the caller is told
 # to name the button that does.
 #
+# A transparent input laid out over its drop zone is not out of the pointer's
+# way: a person who aims at the zone hits the input. So it is clicked where the
+# engine says the pointer lands, on the label first and else on the input.
+#
 # ⛔ AND IT READS ONLY FROM DIRECTORIES SOMEBODY NAMED. This hands a local file
 # to a remote page, and the model choosing the path is driven by pages it has
 # read. With no list there are no uploads at all, rather than a default that
@@ -1290,21 +1296,29 @@ UPLOAD_MAX_FILES = 20
 #: the one shared browser process and kept for an hour, so twenty files at the
 #: per-file limit would be a gigabyte copied and held for one call.
 UPLOAD_MAX_TOTAL_BYTES = 100 * 1024 * 1024
+#: How long a trial click has to say whether the pointer lands (`_opener`). A
+#: second is several of the engine's tries: measured, one that lands answers in
+#: 0.03 s, and a covered one is still covered after the whole action timeout.
+POINTER_TRIAL_TIMEOUT_MS = 1_000
 
 #: A hand aims at a box, so an input of 1px or less sends it to the label
 #: (`_opener`); what the style hides is clean.STYLE_HIDES_JS, as everywhere.
 _HAND_CAN_AIM_JS = clean.STYLE_HIDES_JS + """
-  function handCanAim(el) {
+  function laidOut(el) {
     const r = el.getBoundingClientRect();
-    return r.width > 1 && r.height > 1 && !styleHides(getComputedStyle(el));
+    return r.width > 1 && r.height > 1;
   }
+  function handCanAim(el) { return laidOut(el) && !styleHides(getComputedStyle(el)); }
 """
 
 _FILE_INPUT_JS = """el => {""" + _HAND_CAN_AIM_JS + """
+  const s = getComputedStyle(el);
   return {
     file: el.tagName === "INPUT" && (el.type || "").toLowerCase() === "file",
     multiple: !!el.multiple,
     shown: handCanAim(el),
+    // Laid out, and hidden by nothing but being transparent.
+    transparent: laidOut(el) && s.visibility !== "hidden" && transparent(s),
   };
 }"""
 _FILE_NAMES_JS = "el => el.files ? Array.from(el.files, f => f.name) : null"
@@ -1558,24 +1572,47 @@ _OPENER_JS = """el => {""" + _HAND_CAN_AIM_JS + """
 async def _opener(page, selector: str, target: dict) -> str:
     """The selector a person would click to open this input's chooser.
 
-    The input itself when it is shown; for a hidden one, the label in front of
-    it. A hidden input with no shown label is refused with what to pass
-    instead: whatever opens it is a button the page wired by script, and only
-    the caller can see which one it is.
+    The input itself when it is shown. For a hidden one, its shown label, or
+    the input when it is only transparent: the first of the two the pointer
+    lands on. With the label alone there is nothing to choose, and when the
+    pointer lands on neither it is still the label, whose click waits out
+    whatever is over it. A hidden input with neither is refused with what to
+    pass instead: whatever opens it is a button the page wired by script, and
+    only the caller can see which one it is.
     """
     if not target["file"] or target["shown"]:
         return selector
     found = await page.eval_on_selector(selector, _OPENER_JS)
-    if not found:
+    label = _label_selector(selector, found) if found else None
+    if target["transparent"]:
+        for candidate in filter(None, (label, selector)):
+            if await _pointer_lands(page, candidate):
+                return candidate
+    if not label:
         raise RuntimeError(
             f"{selector} is a hidden file input, and no label on the page opens "
             "it. A page cannot get files into a hidden input without somebody "
             "clicking what opens it, so give the selector of the button or link "
             "that does (browser_snapshot lists it).")
+    return label
+
+
+def _label_selector(selector: str, found: dict) -> str:
+    """The label `_OPENER_JS` found, as a selector."""
     if found["how"] == "wrap":
         return f"{selector} >> xpath=ancestor::label[1]"
     css = "label[for=%s]" % json.dumps(found["id"])
     return css if found["of"] == 1 else ":nth-match(%s, %d)" % (css, found["nth"])
+
+
+async def _pointer_lands(page, selector: str) -> bool:
+    """Whether a click there would hit it. A trial: the page gets no event, only
+    the scroll into view the real click would do."""
+    try:
+        await page.click(selector, trial=True, timeout=POINTER_TRIAL_TIMEOUT_MS)
+    except PlaywrightTimeoutError:
+        return False
+    return True
 
 
 async def _open_chooser(session, opener: str, on=None):
