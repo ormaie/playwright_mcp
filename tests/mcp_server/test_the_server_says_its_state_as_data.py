@@ -9,6 +9,7 @@ result's `structuredContent`, checked against an `outputSchema`, with the
 sentence unchanged as the text:
 
   browser_status  `typing`          idle | typing | finished | stopped
+                  `dialogs`         what the pages said in alert, confirm, prompt
   browser_type    `typing`          in its answer, and in the refusal while typing
   browser_open    `opened`, `cause` profile_locked | no_display | missing_libraries |
                                     sandbox_blocked | launch_failed | downloading |
@@ -100,14 +101,19 @@ def work(monkeypatch):
 
 
 def _idle():
-    return {"typing": {"state": "idle", "selector": None, "done": None,
-                       "total": None, "kept": None}}
+    """`browser_status` with nothing typing and nothing said in a dialog."""
+    return _status(_typing())
 
 
 def _typing(**fields):
     shape = {"state": "idle", "selector": None, "done": None, "total": None, "kept": None}
     shape.update(fields)
     return {"typing": shape}
+
+
+def _status(typing_data):
+    """What `browser_status` carries around it: no page here opened a dialog."""
+    return {**typing_data, "dialogs": []}
 
 
 @pytest.fixture
@@ -193,14 +199,14 @@ async def test_status_says_typing_while_it_goes_on_and_finished_after(work, slow
     await server.browser_type("#msg", "y" * 2000)
 
     during = await server.browser_status()
-    assert during.structuredContent == _typing(
-        state="typing", selector="#msg", done=12, total=2000)
+    assert during.structuredContent == _status(_typing(
+        state="typing", selector="#msg", done=12, total=2000))
     assert "still going on in the background, into #msg" in text_of(during)
 
     await _ends(work, slow_typing)
     after = await server.browser_status()
-    assert after.structuredContent == _typing(
-        state="finished", selector="#msg", done=2000, total=2000, kept=40)
+    assert after.structuredContent == _status(_typing(
+        state="finished", selector="#msg", done=2000, total=2000, kept=40))
 
 
 async def test_a_finished_typing_is_still_there_for_a_client_that_asks_again(work, slow_typing):
@@ -241,7 +247,8 @@ async def test_a_typing_that_failed_is_stopped(work, slow_typing):
     await _ends(work, slow_typing)
 
     result = await server.browser_status()
-    assert result.structuredContent == _typing(state="stopped", selector="#msg", total=2000)
+    assert result.structuredContent == _status(
+        _typing(state="stopped", selector="#msg", total=2000))
     assert "stopped: the page went away" in text_of(result)
 
 
@@ -481,8 +488,8 @@ def test_every_cause_and_phase_is_declared_once_and_described_in_one_line():
 async def test_the_three_tools_declare_their_output_and_the_others_do_not_change(work):
     tools = {t.name: t for t in await server.mcp.list_tools()}
     assert set(tools["browser_open"].outputSchema["properties"]) == {"opened", "cause"}
-    for name in ("browser_status", "browser_type"):
-        assert set(tools[name].outputSchema["properties"]) == {"typing"}
+    assert set(tools["browser_status"].outputSchema["properties"]) == {"typing", "dialogs"}
+    assert set(tools["browser_type"].outputSchema["properties"]) == {"typing"}
     causes = tools["browser_open"].outputSchema["properties"]["cause"]["anyOf"][0]["enum"]
     assert causes == list(state.OPEN_CAUSES)
     assert "idle" in str(tools["browser_status"].outputSchema)

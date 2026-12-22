@@ -337,6 +337,26 @@ A finished typing stays `finished` for as long as you only look: `browser_status
 does not retire it. The next action on that browser does, and says how it ended
 once, in words.
 
+`browser_status` also carries `dialogs`: what the pages of that browser said in
+the browser's own dialogs (`alert`, `confirm`, `prompt`), the latest twenty,
+oldest first. `id` grows by one with each, so a program that notes the last one
+before a click knows which came after it:
+
+```json
+{"dialogs": [{"id": 3, "kind": "confirm", "message": "Send your application?", "answered": "cancel"}]}
+```
+
+No dialog waits for an answer, because a page is frozen while one is open. An
+`alert` is closed, and a question (`confirm`, `prompt`) gets Cancel the first
+time. What the page said is told in words once, in front of the answer of the
+action that raised it or of the next one, or in `browser_snapshot` under
+`dialogs` if that comes first. To answer OK, make the same call again before any
+other action on that browser: looking at the page is fine, and anything else you
+do in between counts as a no, after which the question is asked anew. A question
+counts as told when it was told in words before the call came in, so two clicks
+sent together do not answer it, and neither does a program that reads
+`browser_status`. A page that asks whether you want to leave it is left.
+
 `browser_open` carries `opened` and, when it is not, a `cause`:
 
 ```json

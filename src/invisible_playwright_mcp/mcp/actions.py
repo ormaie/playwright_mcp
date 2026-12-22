@@ -24,7 +24,7 @@ import tempfile
 from dataclasses import dataclass
 from typing import Optional
 
-from . import clean, process
+from . import clean, dialogs, process
 from ..quiet import swallow
 
 # ⛔ NO CAP ON ANY ANSWER, since 0.72.0. `DEFAULT_MAX_CHARS` (6000) cut the
@@ -772,6 +772,10 @@ async def snapshot(session) -> str:
             d.setdefault("interactive_elements", []).append(e)
     if frames:
         d["frames"] = frames
+    # First, so that it is read before the hundred elements: what the page said
+    # in a dialog that is gone, and that no answer has said yet (`dialogs.py`).
+    if said := dialogs.of(session).news():
+        d = {"dialogs": said, **d}
     return json.dumps(d)
 
 

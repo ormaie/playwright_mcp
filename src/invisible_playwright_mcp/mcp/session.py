@@ -16,7 +16,7 @@ import time
 from typing import Any
 
 from ..quiet import swallow
-from . import network
+from . import dialogs, network
 
 from invisible_playwright.async_api import InvisiblePlaywright, TargetClosedError
 
@@ -47,6 +47,7 @@ class StealthSession:
         # sends it, so they must last exactly as long as the browser does.
         self._kept: list[str] = []
         self.network = network.Network()
+        self.dialogs = dialogs.Dialogs()
 
     @property
     def seed(self):
@@ -73,6 +74,7 @@ class StealthSession:
         await self._attach(await self._ipw.__aenter__())
         self._arm_choosers()
         self.network.attach(self._context)
+        self.dialogs.attach(self._context)
 
     def is_usable(self) -> bool:
         """Whether this object is worth handing out, asked WITHOUT talking to
