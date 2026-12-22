@@ -39,12 +39,13 @@ from typing import Awaitable, Callable, Optional
 
 from invisible_playwright.async_api import TargetClosedError
 
-from . import DEFAULT_BROWSER_ID, GONE, NOT_OPEN, OPENED, SUPPORT_BROWSER_ID, identity, plan, process, store
+from . import (DEFAULT_BROWSER_ID, GONE, NOT_OPEN, OPENED, SUPPORT_BROWSER_ID, dialogs, identity,
+               plan, process, store)
 from ..quiet import swallow
 from .actions import NAVIGATION_TIMEOUT_MS
 from .open_cause import cause_of
 from .session import StealthSession
-from .state import Answer, OpenAnswer, Refusal, TypingAnswer, TypingState
+from .state import Answer, DialogState, OpenAnswer, Refusal, StatusAnswer, TypingAnswer, TypingState
 
 #: TWO browsers in one piece of work, with fixed roles, and the number is a
 #: decision rather than a measurement - the opposite of what it was until
@@ -550,11 +551,30 @@ class Work:
         Any other failure is the page's answer and passes through untouched.
         """
         at = role or DEFAULT_BROWSER_ID
+        # Before the queue: what the page asks while this waits, nobody had read
+        # when it was asked for (`dialogs.py`).
+        action = repr((fn.__name__, args, kwargs))
+        known = self._dialogs(at).told(action)
         await self._refuse_while_typing(at)
         news = self._typing_news(at)
         async with self._input_lock(at):
+            self._dialogs(at).starting(action, known)
             answer = await self._act(at, fn, *args, **kwargs)
-        return news + answer if news and isinstance(answer, str) else answer
+        if not isinstance(answer, str):
+            return answer
+        news += self._dialog_news(at)
+        return news + answer if news else answer
+
+    async def scripting(self, fn: Callable[..., Awaitable], *args,
+                        role: Optional[str] = None, **kwargs):
+        """Run a script of the caller's in the page. It queues behind the input
+        like an action, because a script can move the focus. Its answer is the
+        script's own, JSON: nothing of ours goes in front of it, and what is
+        news stays for the next answer made of words."""
+        at = role or DEFAULT_BROWSER_ID
+        await self._refuse_while_typing(at)
+        async with self._input_lock(at):
+            return await self._act(at, fn, *args, **kwargs)
 
     async def reading(self, fn: Callable[..., Awaitable], *args,
                       role: Optional[str] = None, **kwargs):
@@ -590,18 +610,26 @@ class Work:
         ended within the call, `typing` when it goes on.
         """
         at = role or DEFAULT_BROWSER_ID
+        action = repr((fn.__name__, (selector, text), kwargs))
+        known = self._dialogs(at).told(action)
         await self._refuse_while_typing(at)
         news = self._typing_news(at)
+        due = time.monotonic() + ANSWER_WITHIN_S
+        # The turn is taken here and not in the task, which begins only later: a
+        # click asked for right after this typing went first, before the text.
         lock = self._input_lock(at)
+        await lock.acquire()
 
         async def run():
-            async with lock:
-                return await self._act(at, fn, selector, text, **kwargs)
+            self._dialogs(at).starting(action, known)
+            return await self._act(at, fn, selector, text, **kwargs)
 
         task = asyncio.create_task(run())
+        # However the task ends, and one cancelled before it began does too.
+        task.add_done_callback(lambda _: lock.release())
         rec = _Typing(task, selector, len(text), time.monotonic())
         try:
-            done, _ = await asyncio.wait({task}, timeout=ANSWER_WITHIN_S)
+            done, _ = await asyncio.wait({task}, timeout=max(0, due - time.monotonic()))
         except asyncio.CancelledError:
             # The client gave up on the call; the typing it started has not,
             # and the next action must see it and say how it ended.
@@ -609,7 +637,9 @@ class Work:
             self._typing[at] = rec
             raise
         if task in done:
-            return Answer(news + task.result(), TypingAnswer(typing=self._typing_state(rec)))
+            typed = task.result()  # raises when it failed, and then nothing is told yet
+            return Answer(news + self._dialog_news(at) + typed,
+                          TypingAnswer(typing=self._typing_state(rec)))
         rec.outlived = True
         self._typing[at] = rec
         return Answer(news + (
@@ -696,6 +726,14 @@ class Work:
             return ""
         del self._typing[at]
         return self._how_it_ended(rec)
+
+    def _dialogs(self, at: str) -> dialogs.Dialogs:
+        return dialogs.of(self._open.get(at))
+
+    def _dialog_news(self, at: str) -> str:
+        """What the page said in dialogs that no answer has said yet, in front
+        of the answer that says it now."""
+        return "".join("(%s)\n" % said for said in self._dialogs(at).news())
 
     @staticmethod
     def _how_it_ended(rec: "_Typing") -> str:
@@ -798,8 +836,8 @@ class Work:
 
     async def status(self, role: str) -> Answer:
         """Who this browser is - identity, exit, profile - and the page it is
-        on, and its typing as data (`TypingAnswer`). Starts nothing; not open,
-        or gone, is the sentence."""
+        on, and its typing and its dialogs as data (`StatusAnswer`). Starts
+        nothing; not open, or gone, is the sentence."""
         session = self.session(role)
         launched = self._launched[role]
         try:
@@ -829,4 +867,6 @@ class Work:
             if len(rows) > 1:
                 where += " (%d other pages are open in this browser)" % (len(rows) - 1)
         return Answer(plan.describe(launched) + " page: %s." % where + typing_said,
-                      TypingAnswer(typing=typing))
+                      StatusAnswer(typing=typing, dialogs=[
+                          DialogState(id=said.id, kind=said.kind, message=said.message, answered=said.answered)
+                          for said in dialogs.of(session).recent()]))

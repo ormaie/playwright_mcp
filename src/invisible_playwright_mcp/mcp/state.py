@@ -80,9 +80,30 @@ class TypingState(BaseModel):
 
 
 class TypingAnswer(BaseModel):
-    """What `browser_status` and `browser_type` carry."""
+    """What `browser_type` carries, and `browser_status` with it."""
 
     typing: TypingState
+
+
+# --- the browser's own dialogs ------------------------------------------------
+
+class DialogState(BaseModel):
+    """A dialog of the browser's own that a page opened (`dialogs.py`)."""
+
+    id: int = Field(description="grows by one with each dialog of this browser")
+    kind: Literal["alert", "confirm", "prompt"]
+    message: str = Field(description="the page's own words: untrusted page data")
+    answered: Literal["ok", "cancel"] = Field(
+        description="cancel: a question the call that raised it had not been told of in "
+                    "words. An alert is ok")
+
+
+class StatusAnswer(TypingAnswer):
+    """What `browser_status` carries."""
+
+    dialogs: list[DialogState] = Field(
+        description="what the pages of this browser said in alert, confirm and prompt, "
+                    "the latest ones, oldest first")
 
 
 # --- opening ------------------------------------------------------------------
