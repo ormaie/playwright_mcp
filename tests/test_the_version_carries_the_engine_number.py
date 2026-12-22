@@ -12,12 +12,18 @@ have to hold:
    number: it is exact (`==`), or it has a floor `>=N.x` and a ceiling `<N+1`;
 4. a failure says which number is wrong, which one is wanted and why.
 
+Every manifest of the repository that declares a version, of the server or of a
+plugin, says the same number as `pyproject.toml`, and a manifest that declares
+one without being listed here is a failure.
+
 The publish gate (`publish.yml`, job `gate`) runs this with the rest of the
 suite, so a wrong number never reaches the index.
 """
 from __future__ import annotations
 
+import json
 import re
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -26,6 +32,17 @@ from invisible_core import BINARY_VERSION
 
 #: The dependency this package takes the engine from.
 ENGINE_DEPENDENCY = "invisible-playwright"
+
+ROOT = Path(__file__).resolve().parents[1]
+
+#: Every manifest that declares a version, with how many times it does.
+MANIFESTS = {
+    "server.json": 2,
+    "manifest.json": 1,
+    "gemini-extension.json": 1,
+    ".claude-plugin/plugin.json": 1,
+    ".codex-plugin/plugin.json": 1,
+}
 
 
 def _numbers(version: str) -> tuple:
@@ -79,8 +96,57 @@ def findings(version: str, requirements: list, engine: int) -> list:
     return out
 
 
+def _json_versions(node) -> list:
+    """Every value under a key named `version`, at any depth."""
+    if isinstance(node, dict):
+        return [v for k, value in node.items()
+                for v in ([value] if k == "version" else _json_versions(value))]
+    if isinstance(node, list):
+        return [v for value in node for v in _json_versions(value)]
+    return []
+
+
+def _declared_versions() -> dict:
+    """{path: versions} for every tracked file that declares one: JSON keys, and
+    a top-level `version:` line in YAML or in a Markdown front matter."""
+    tracked = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, check=True,
+                             capture_output=True, text=True, encoding="utf-8").stdout
+    out = {}
+    for rel in filter(None, tracked.split("\0")):
+        if rel.endswith(".json"):
+            found = _json_versions(json.loads((ROOT / rel).read_text(encoding="utf-8")))
+        elif rel.endswith((".yml", ".yaml", ".md")):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            if rel.endswith(".md"):
+                front = re.match(r"---\n(.*?)\n---", text, re.S)
+                text = front.group(1) if front else ""
+            found = re.findall(r"^version:\s*[\"']?([^\s\"']+)", text, re.M)
+        else:
+            continue
+        if found:
+            out[rel] = found
+    return out
+
+
+def manifest_findings(version: str, declared: dict) -> list:
+    """Every way the manifests disagree with the package's `version`."""
+    out = []
+    for rel in sorted(set(declared) - set(MANIFESTS)):
+        out.append("%s declares a version (%s) and is not in MANIFESTS: list it, and "
+                   "give it %s, the number of pyproject.toml" % (rel, declared[rel], version))
+    for rel, count in MANIFESTS.items():
+        found = declared.get(rel, [])
+        if len(found) != count:
+            out.append("%s declares %d version(s), not %d" % (rel, len(found), count))
+        for v in found:
+            if v != version:
+                out.append("%s says %s: it must say %s, the number of pyproject.toml, one "
+                           "number for every public version" % (rel, v, version))
+    return out
+
+
 def _project() -> dict:
-    with (Path(__file__).resolve().parents[1] / "pyproject.toml").open("rb") as f:
+    with (ROOT / "pyproject.toml").open("rb") as f:
         return tomllib.load(f)["project"]
 
 
@@ -118,4 +184,25 @@ def test_a_right_declaration_has_no_findings(version, requirements):
 ])
 def test_a_wrong_number_or_limit_is_found(version, requirements, said):
     wrong = findings(version, requirements, 77)
+    assert any(said in line for line in wrong), wrong
+
+
+def test_every_manifest_says_the_version_of_the_package():
+    wrong = manifest_findings(_project()["version"], _declared_versions())
+    assert not wrong, "\n  ".join([""] + wrong)
+
+
+def _all_at(version: str) -> dict:
+    return {rel: [version] * count for rel, count in MANIFESTS.items()}
+
+
+@pytest.mark.parametrize("change, said", [
+    ({".claude-plugin/plugin.json": ["1.0.1"]}, ".claude-plugin/plugin.json says 1.0.1"),
+    ({"server.json": ["77.75.0", "0.74.0"]}, "server.json says 0.74.0"),
+    ({"gemini-extension.json": []}, "gemini-extension.json declares 0 version(s)"),
+    ({"new/plugin.json": ["77.75.0"]}, "new/plugin.json declares a version"),
+])
+def test_a_wrong_or_unlisted_manifest_is_found(change, said):
+    assert manifest_findings("77.75.0", _all_at("77.75.0")) == []
+    wrong = manifest_findings("77.75.0", {**_all_at("77.75.0"), **change})
     assert any(said in line for line in wrong), wrong

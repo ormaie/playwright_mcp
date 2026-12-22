@@ -31,8 +31,8 @@ at the end of a release. This test finds out on the pull request.
      from - see MCP_FILES), `plugin.json` and `mcp.json` (the Agent Plugins
      standard, which cursor.directory scans for) and `gemini-extension.json`
      (the Gemini CLI gallery, which crawls the `gemini-cli-extension` topic).
-     None of them carries the package version - a manifest that just says `uvx
-     invisible_playwright_mcp` does not change per release - but every one of them repeats the
+     The ones that declare a version declare the package's, held by
+     `test_the_version_carries_the_engine_number.py`, and every one of them repeats the
      package name, the one-line description and the launch command, and the
      bundle manifest repeats the description too. Those are the copies this
      file makes agree.
@@ -222,9 +222,8 @@ def plugin_findings(package_name, manifest, plugins):
             out.append("%s does not declare the Agent Plugins 1.0.0 schema" % rel)
         if ((mcp.get("mcpServers") or {}).get("invisible_playwright_mcp") or {}).get("type") != "stdio":
             out.append("%s does not say the transport is stdio, which the Agent Plugins schema requires" % rel)
-    # The two manifests that carry a version carry the MANIFEST's version, not
-    # the package's: `uvx invisible-playwright-mcp` does not change per release. One number in
-    # two files, so they are held equal here; bump both when the config changes.
+    # The plugin manifests carry one version, the package's (held by
+    # test_the_version_carries_the_engine_number.py); here they are held equal.
     gemini = plugins.get("gemini-extension.json") or {}
     if not gemini.get("version"):
         out.append("gemini-extension.json has no version, which the gallery requires")
