@@ -1045,46 +1045,77 @@ async def click_at(session, x: float, y: float, hold_seconds: float = 0.0) -> by
 #: fixed distance from that box's left edge, vertically centred.
 CLOUDFLARE_STATE_JS = r"""() => {
   const title = document.title || '';
-  const text = (document.body && document.body.innerText) || '';
+  const titleHit = /^\s*just a moment(?:\.{0,3}|\u2026)?\s*$/i.test(title);
   const response = document.querySelector('input[name="cf-turnstile-response"]');
-  const interstitial = /just a moment/i.test(title)
-      || !!document.querySelector('#challenge-form, #challenge-stage, #challenge-running, #cf-challenge-running, .cf-browser-verification')
-      || /performing security verification|verifying you are human|checking your browser|needs to review the security/i.test(text);
+  const marker = !!document.querySelector(
+      '#challenge-form, #challenge-stage, #challenge-running, '
+      + '#cf-challenge-running, .cf-browser-verification, '
+      + 'script[src*="challenge-platform"], '
+      + 'script[src*="challenges.cloudflare.com"]');
+  const visible = (el) => {
+    const s = getComputedStyle(el);
+    return s.display !== 'none' && s.visibility !== 'hidden'
+        && (s.opacity === '' || parseFloat(s.opacity) > 0);
+  };
+  const inViewport = (r) => {
+    const w = window.innerWidth || document.documentElement.clientWidth || 0;
+    const h = window.innerHeight || document.documentElement.clientHeight || 0;
+    return r.right > 0 && r.bottom > 0 && r.left < w && r.top < h;
+  };
   const measured = (el) => {
-    const r = el.getBoundingClientRect();
+    if (!visible(el)) return null;
+    let r = el.getBoundingClientRect();
     if (r.width >= 200 && r.width <= 1400 && r.height >= 45 && r.height <= 130) {
+      if (!inViewport(r) && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({block: 'center', inline: 'center'});
+        r = el.getBoundingClientRect();
+      }
       return {x: r.x, y: r.y, width: r.width, height: r.height};
     }
     return null;
   };
+  const hasOtherControls = (el) => {
+    for (const c of el.querySelectorAll('input, textarea, select, button')) {
+      if (c === response) continue;
+      if (c.tagName === 'INPUT' && (c.type || '').toLowerCase() === 'hidden') continue;
+      if (visible(c)) return true;
+    }
+    return false;
+  };
   let box = null;
   let frame = null;
-  if (interstitial || response) {
-    if (response) {
-      let el = response.parentElement;
-      while (el && el !== document.documentElement && !box) {
-        box = measured(el);
-        el = el.parentElement;
-      }
+  if (response) {
+    let el = response.parentElement;
+    while (el && el !== document.body && el !== document.documentElement && !box) {
+      if (!hasOtherControls(el)) box = measured(el);
+      if (!box) el = el.parentElement;
     }
-    const walk = (root) => {
-      if (!root || !root.querySelectorAll) return false;
-      const frames = root.querySelectorAll('iframe');
-      for (const f of frames) {
-        if ((f.src || '').indexOf('challenges.cloudflare.com') !== -1) {
-          const r = f.getBoundingClientRect();
-          if (r.width > 100 && r.height > 30 && r.width <= 1400) {
-            frame = {x: r.x, y: r.y, width: r.width, height: r.height};
-            return true;
-          }
-        }
+  }
+  const maxWidth = Math.max(1400, window.innerWidth
+      || document.documentElement.clientWidth || 1400);
+  const walk = (root) => {
+    if (!root || !root.querySelectorAll) return false;
+    const frames = root.querySelectorAll('iframe');
+    for (const f of frames) {
+      if ((f.src || '').indexOf('challenges.cloudflare.com') === -1) continue;
+      if (!visible(f)) continue;
+      let r = f.getBoundingClientRect();
+      if (!(r.width > 100 && r.height > 30 && r.width <= maxWidth)) continue;
+      if (!inViewport(r) && typeof f.scrollIntoView === 'function') {
+        f.scrollIntoView({block: 'center', inline: 'center'});
+        r = f.getBoundingClientRect();
       }
-      const all = root.querySelectorAll('*');
-      for (const el of all) {
-        if (el.shadowRoot && walk(el.shadowRoot)) return true;
-      }
-      return false;
-    };
+      frame = {x: r.x, y: r.y, width: r.width, height: r.height};
+      return true;
+    }
+    const all = root.querySelectorAll('*');
+    for (const el of all) {
+      if (el.shadowRoot && walk(el.shadowRoot)) return true;
+    }
+    return false;
+  };
+  const hasIframe = !!document.querySelector('iframe');
+  if (response || marker || titleHit || hasIframe) {
     if (!walk(document)) frame = null;
     // ⛔ NO BLIND DIV SCAN HERE. Before Turnstile mounts, a page-wide search
     // for "a wide, short box" picked the host-name header (896x50 at y=128)
@@ -1092,12 +1123,14 @@ CLOUDFLARE_STATE_JS = r"""() => {
     // answering box=null makes the caller wait for the widget to exist.
   }
   const hit = frame || box;
+  const token = !!(response && response.value);
+  const interstitial = marker || titleHit || !!frame;
   return {
-    challenge: interstitial || !!(response && hit && !response.value),
+    challenge: !token && (interstitial || !!response || !!hit),
     interstitial,
     box: hit,
     has_input: !!response,
-    token: !!(response && response.value),
+    token,
     url: location.href,
     title
   };
@@ -1108,20 +1141,53 @@ CLOUDFLARE_STATE_JS = r"""() => {
 #: the standard and the wide widget). Jitter is added at click time so two
 #: passes do not land on the same sub-pixel.
 _CLOUDFLARE_CHECKBOX_X = 28.0
+#: The whole call shares browser_navigate's budget: no tool waits longer than
+#: one navigation inside a call (see Work.typing's ANSWER_WITHIN_S).
+CLOUDFLARE_CALL_BUDGET_MS = NAVIGATION_TIMEOUT_MS
+#: Bounds on the caller's arguments, so a malformed value cannot turn one call
+#: into an hour of clicking.
+CLOUDFLARE_MAX_ATTEMPTS = 10
+CLOUDFLARE_MAX_TIMEOUT_MS = CLOUDFLARE_CALL_BUDGET_MS
 
 
 async def _cloudflare_state(page):
     return await page.evaluate(CLOUDFLARE_STATE_JS)
 
 
-async def _read_cloudflare_state(page, tries: int = 3):
+async def _cloudflare_wait(page, ms: float, deadline=None) -> bool:
+    """Wait up to `ms`, but never past `deadline`. False means it ran out."""
+    if deadline is None:
+        await page.wait_for_timeout(int(ms))
+        return True
+    left_ms = (deadline - time.monotonic()) * 1000
+    if left_ms <= 0:
+        return False
+    wait_ms = min(int(ms), int(left_ms))
+    if wait_ms <= 0:
+        return False
+    await page.wait_for_timeout(wait_ms)
+    return time.monotonic() < deadline
+
+
+async def _read_cloudflare_state(page, tries: int = 3, deadline=None):
     """Read the state, tolerating a navigation that destroys the context."""
-    for _ in range(tries):
+    for index in range(tries):
         try:
             return await _cloudflare_state(page)
         except Exception:
-            await page.wait_for_timeout(500)
+            if index + 1 >= tries:
+                break
+            if not await _cloudflare_wait(page, 500, deadline):
+                break
     return None
+
+
+def _cloudflare_int(value, default: int, low: int, high: int) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return max(low, min(high, number))
 
 
 def _cloudflare_page_key(state) -> str:
@@ -1143,17 +1209,25 @@ def _cloudflare_answer(status: str, attempts: int, state, started: float,
     return json.dumps(out)
 
 
-async def _cloudflare_press(page, box) -> None:
-    """One human-paced press on the checkbox of a measured mount box."""
+async def _cloudflare_press(page, box, deadline=None) -> bool:
+    """One human-paced press on the checkbox of a measured mount box.
+
+    False means the call budget ran out before the press could start.
+    """
     x = box["x"] + _CLOUDFLARE_CHECKBOX_X + random.uniform(-1.5, 1.5)
     y = box["y"] + box["height"] / 2 + random.uniform(-1.5, 1.5)
     await page.mouse.move(x, y, steps=12)
     # Hover before pressing: the first press at a checkbox the pointer has
     # just reached is often only waking the widget; a pause is what a hand does.
-    await page.wait_for_timeout(random.randint(120, 260))
+    if not await _cloudflare_wait(page, random.randint(120, 260), deadline):
+        return False
     await page.mouse.down()
-    await page.wait_for_timeout(random.randint(60, 130))
-    await page.mouse.up()
+    try:
+        await _cloudflare_wait(page, random.randint(60, 130), deadline)
+    finally:
+        # A cancelled wait must still release the button.
+        await page.mouse.up()
+    return True
 
 
 async def pass_cloudflare(session, max_attempts: int = 3, timeout_ms: int = 20000) -> str:
@@ -1161,43 +1235,49 @@ async def pass_cloudflare(session, max_attempts: int = 3, timeout_ms: int = 2000
 
     The click is a real pointer sequence at the checkbox centre, computed from
     the widget's measured mount box. Waits for the challenge to clear after
-    each click and retries up to `max_attempts`; `timeout_ms` bounds the wait
-    after ONE click. Returns JSON with status `passed`, `no_challenge` or
-    `failed`, plus attempts, landed url, title and elapsed_ms. A page that
-    navigates mid-check is read again on its new document instead of being
-    reported as failed.
+    each click and retries up to `max_attempts` (1-10); `timeout_ms`
+    (1000-45000) bounds the wait after ONE click, and the whole call is bounded
+    by CLOUDFLARE_CALL_BUDGET_MS. Returns JSON with status `passed`,
+    `no_challenge` or `failed`, plus attempts, landed url, title, elapsed_ms
+    and, on failure, a reason. A page that navigates mid-check is read again on
+    its new document instead of reported as failed.
     """
     page = session.page()
-    try:
-        max_attempts = max(1, int(max_attempts))
-    except (TypeError, ValueError):
-        max_attempts = 3
-    try:
-        timeout_ms = max(1000, int(timeout_ms))
-    except (TypeError, ValueError):
-        timeout_ms = 20000
+    max_attempts = _cloudflare_int(max_attempts, 3, 1, CLOUDFLARE_MAX_ATTEMPTS)
+    timeout_ms = _cloudflare_int(timeout_ms, 20000, 1000, CLOUDFLARE_MAX_TIMEOUT_MS)
     started = time.monotonic()
+    deadline = started + CLOUDFLARE_CALL_BUDGET_MS / 1000.0
     attempts = 0
     saw_challenge = False
     last = {"url": page.url, "title": ""}
     reason = "challenge_still_visible"
 
     for _ in range(max_attempts):
-        state = await _read_cloudflare_state(page)
+        if time.monotonic() >= deadline:
+            reason = "time_budget_exhausted"
+            break
+        state = await _read_cloudflare_state(page, deadline=deadline)
         if state is None:
+            reason = "state_unreadable"
+            if not await _cloudflare_wait(page, 500, deadline):
+                reason = "time_budget_exhausted"
+                break
             continue
         last = state
         if not state.get("challenge"):
             status = "passed" if saw_challenge else "no_challenge"
             return _cloudflare_answer(status, attempts, state, started)
         saw_challenge = True
-        box = state.get("box") if state.get("has_input", True) else None
+        box = state.get("box")
 
         if not box:
-            # The interstitial can paint a frame before Turnstile mounts.
-            deadline = time.monotonic() + 5.0
-            while time.monotonic() < deadline:
-                await page.wait_for_timeout(400)
+            # The interstitial can paint a frame before Turnstile mounts, or
+            # clear on its own (a non-interactive JS check). Wait a little for
+            # either, within both the widget window and the whole-call budget.
+            widget_deadline = min(deadline, time.monotonic() + 5.0)
+            while time.monotonic() < widget_deadline:
+                if not await _cloudflare_wait(page, 400, widget_deadline):
+                    break
                 try:
                     state = await _cloudflare_state(page)
                 except Exception:
@@ -1205,55 +1285,61 @@ async def pass_cloudflare(session, max_attempts: int = 3, timeout_ms: int = 2000
                 last = state
                 if not state.get("challenge"):
                     return _cloudflare_answer("passed", attempts, state, started)
-                box = state.get("box") if state.get("has_input", True) else None
+                box = state.get("box")
                 if box:
                     break
-        if not box:
-            reason = "widget_not_found"
-            continue
+            if not box:
+                reason = ("time_budget_exhausted" if time.monotonic() >= deadline
+                          else "widget_not_found")
+                continue
 
         # A freshly painted widget can be measured before it accepts a click;
         # clicking within a couple of seconds of the page painting wasted an
-        # attempt on every real run. Give it a human beat, then take its box
-        # again in case it moved while settling.
-        await page.wait_for_timeout(random.randint(2200, 3200))
-        try:
-            settled = await _cloudflare_state(page)
-        except Exception:
-            settled = None
-        if settled is not None:
-            last = settled
-            if not settled.get("challenge"):
-                return _cloudflare_answer("passed", attempts, settled, started)
-            fresh_box = settled.get("box") if settled.get("has_input", True) else None
-            if fresh_box:
-                box = fresh_box
-            else:
-                continue
-
+        # attempt on every real run. Give it a human beat, then read again in
+        # case it moved or the document navigated while settling. Never click
+        # a box from a document that could not be read again.
+        if not await _cloudflare_wait(page, random.randint(2200, 3200), deadline):
+            reason = "time_budget_exhausted"
+            break
+        settled = await _read_cloudflare_state(page, deadline=deadline)
+        if settled is None:
+            reason = "state_unreadable"
+            continue
+        last = settled
+        if not settled.get("challenge"):
+            return _cloudflare_answer("passed", attempts, settled, started)
+        fresh_box = settled.get("box")
+        if not fresh_box:
+            reason = "widget_not_found"
+            continue
+        box = fresh_box
+        click_key = _cloudflare_page_key(settled)
+        if not await _cloudflare_press(page, box, deadline=deadline):
+            reason = "time_budget_exhausted"
+            break
         attempts += 1
-        click_key = _cloudflare_page_key(state)
-        await _cloudflare_press(page, box)
 
         # The first press at a fresh Turnstile checkbox often only wakes the
         # widget; a follow-up about a second later is what makes it verify.
         # Skip it when the first press already cleared the challenge.
-        await page.wait_for_timeout(random.randint(800, 1200))
-        try:
-            follow = await _cloudflare_state(page)
-        except Exception:
-            follow = None
+        if not await _cloudflare_wait(page, random.randint(800, 1200), deadline):
+            reason = "time_budget_exhausted"
+            break
+        follow = await _read_cloudflare_state(page, deadline=deadline)
         if follow is not None:
             last = follow
             if not follow.get("challenge"):
                 return _cloudflare_answer("passed", attempts, follow, started)
             if (_cloudflare_page_key(follow) == click_key
-                    and follow.get("has_input", True) and follow.get("box")):
-                await _cloudflare_press(page, follow["box"])
+                    and follow.get("box")):
+                if not await _cloudflare_press(page, follow["box"], deadline=deadline):
+                    reason = "time_budget_exhausted"
+                    break
 
-        deadline = time.monotonic() + timeout_ms / 1000.0
-        while time.monotonic() < deadline:
-            await page.wait_for_timeout(500)
+        poll_deadline = min(deadline, time.monotonic() + timeout_ms / 1000.0)
+        while time.monotonic() < poll_deadline:
+            if not await _cloudflare_wait(page, 500, poll_deadline):
+                break
             try:
                 state = await _cloudflare_state(page)
             except Exception:
@@ -1268,8 +1354,7 @@ async def pass_cloudflare(session, max_attempts: int = 3, timeout_ms: int = 2000
                 reason = "next_challenge"
                 break
 
-    return _cloudflare_answer(
-        "failed", attempts, last, started, reason=reason if saw_challenge else "no_widget")
+    return _cloudflare_answer("failed", attempts, last, started, reason=reason)
 
 
 async def drag_path(session, strokes: list) -> bytes:

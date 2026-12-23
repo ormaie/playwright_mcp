@@ -723,9 +723,10 @@ async def browser_pass_cloudflare(browser: Browser = None,
     Detects the interstitial or a visible Turnstile widget, clicks its checkbox
     with the real pointer (widget mount box: left edge +28 px, vertically
     centred), then polls until the page leaves the challenge; retries up to
-    max_attempts. Returns JSON: status passed, no_challenge or failed, plus
-    attempts, url, title, elapsed_ms. timeout_ms bounds the wait after one
-    click. Call it after browser_navigate reports a Cloudflare challenge.
+    max_attempts (1-10), all within one 45 s call budget. timeout_ms (1000-45000)
+    bounds the wait after one click. Returns JSON: status passed, no_challenge
+    or failed, plus attempts, url, title, elapsed_ms and, on failure, reason.
+    Call it when the page shows a Cloudflare challenge or Turnstile widget.
     """
     return await work.acting(actions.pass_cloudflare, max_attempts=max_attempts,
                              timeout_ms=timeout_ms, role=browser)
