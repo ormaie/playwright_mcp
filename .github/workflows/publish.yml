@@ -53,7 +53,7 @@ jobs:
         run: |
           VERSION="$(grep -m1 '^version = ' pyproject.toml | cut -d'"' -f2)"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          CODE=$(curl -s -o /dev/null -w '%{http_code}' "https://pypi.org/pypi/invisible-playwright-mcp/$VERSION/json")
+          CODE=$(curl -s --retry 4 --retry-all-errors -o /dev/null -w '%{http_code}' "https://pypi.org/pypi/invisible-playwright-mcp/$VERSION/json")
           case "$CODE" in
             200) echo "present=yes" >> "$GITHUB_OUTPUT"
                  echo "::notice::invisible-playwright-mcp $VERSION is already on the index. No-op, not a failure." ;;
@@ -101,8 +101,8 @@ jobs:
           PY
           )
           echo "floor: $FLOOR"
-          BEST=$(curl -sf "https://pypi.org/pypi/invisible-playwright/json" \
-                 | python -c 'import json,sys; print(json.load(sys.stdin)["info"]["version"])')
+          curl -sf --retry 4 --retry-all-errors -o "$RUNNER_TEMP/wrapper.json" "https://pypi.org/pypi/invisible-playwright/json"
+          BEST=$(python -c 'import json,sys; print(json.load(sys.stdin)["info"]["version"])' < "$RUNNER_TEMP/wrapper.json")
           echo "index serves: $BEST"
           python - "$FLOOR" "$BEST" <<'PY'
           import re, sys
@@ -276,7 +276,8 @@ jobs:
           exit 1
       - name: install mcp-publisher
         run: |
-          curl -sL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_$(uname -s | tr '[:upper:]' '[:lower:]')_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/').tar.gz" | tar xz mcp-publisher
+          curl -sfL --retry 4 --retry-all-errors -o "$RUNNER_TEMP/mcp-publisher.tar.gz" "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_$(uname -s | tr '[:upper:]' '[:lower:]')_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/').tar.gz"
+          tar xzf "$RUNNER_TEMP/mcp-publisher.tar.gz" mcp-publisher
           ./mcp-publisher --help > /dev/null
       - name: authenticate to the registry
         run: ./mcp-publisher login github-oidc
@@ -285,7 +286,7 @@ jobs:
         run: |
           set -euo pipefail
           ENC="$(printf '%s' "$NAME" | jq -sRr @uri)"
-          CODE="$(curl -s -o /dev/null -w '%{http_code}' "https://registry.modelcontextprotocol.io/v0.1/servers/$ENC/versions/$VERSION")"
+          CODE="$(curl -s --retry 4 --retry-all-errors -o /dev/null -w '%{http_code}' "https://registry.modelcontextprotocol.io/v0.1/servers/$ENC/versions/$VERSION")"
           case "$CODE" in
             200) echo "::notice::$NAME $VERSION is already on the registry. No-op, not a failure." ;;
             404) ./mcp-publisher validate
@@ -298,7 +299,8 @@ jobs:
         run: |
           set -euo pipefail
           ENC="$(printf '%s' "$NAME" | jq -sRr @uri)"
-          GOT="$(curl -sf "https://registry.modelcontextprotocol.io/v0.1/servers/$ENC/versions/$VERSION" | jq -r '.server.version')"
+          curl -sf --retry 4 --retry-all-errors -o "$RUNNER_TEMP/served.json" "https://registry.modelcontextprotocol.io/v0.1/servers/$ENC/versions/$VERSION"
+          GOT="$(jq -r '.server.version' "$RUNNER_TEMP/served.json")"
           if [ "$GOT" != "$VERSION" ]; then
             echo "the registry serves version '$GOT' for $NAME, expected $VERSION" >&2
             exit 1
