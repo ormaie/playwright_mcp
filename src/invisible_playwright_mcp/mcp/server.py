@@ -61,7 +61,7 @@ from . import __version__, actions, network, plan, store
 from .. import env as environment
 from ..engine import Engine
 from ..quiet import swallow
-from .state import OpenAnswer, TypingAnswer, said
+from .state import OpenAnswer, StatusAnswer, TypingAnswer, said
 from .work import DEFAULT_BROWSER_ID, Work
 # Reached by tests as `server.<name>`; the tools themselves no longer
 # read them, because the piece of work answers with them.
@@ -468,7 +468,7 @@ async def browser_list() -> str:
 # --- who is browsing ---------------------------------------------------------
 
 @mcp.tool(annotations=_says("Who is browsing", read_only=True, open_world=False))
-async def browser_status(browser: Browser = None) -> Annotated[CallToolResult, TypingAnswer]:
+async def browser_status(browser: Browser = None) -> Annotated[CallToolResult, StatusAnswer]:
     """Who is browsing right now: the identity, the exit, the profile and the page.
 
     Ask whenever you need to know which person the browser currently is, or
@@ -483,6 +483,9 @@ async def browser_status(browser: Browser = None) -> Annotated[CallToolResult, T
     done, total, kept}. It is read-only: a finished typing stays `finished`
     until the next action on that browser.
     """
+    # `dialogs` is data too, for a program that follows a page; the output schema
+    # says so, which costs this description nothing. A model reads the same
+    # words in the next answer and in the snapshot (`dialogs.py`).
     return await said(work.status(browser or DEFAULT_BROWSER_ID), tool="browser_status")
 
 
@@ -794,8 +797,8 @@ async def browser_upload_files(selector: str, paths: list[str],
 
     `selector` is the `<input type=file>` itself, or the button or label that
     opens its chooser: that is clicked with the real pointer and the chooser
-    answered with `paths`. A hidden input is opened through its label; with
-    none, pass the button that opens it. Several files need an input that
+    answered with `paths`. A hidden input is opened by its label or, if see-through,
+    itself; else pass a button. Several files need an input that
     takes several; otherwise upload them one call at a time.
 
     Each path is absolute and names a regular file inside a directory listed
@@ -840,7 +843,7 @@ async def browser_evaluate(expression: str, browser: Browser = None,
     # call is refused with a sentence that says so, which is where the model
     # learns it: not in the description, resent on every turn (the published
     # tool-surface figures in docs/ count those characters).
-    return await work.acting(actions.evaluate, expression, frame=frame, role=browser)
+    return await work.scripting(actions.evaluate, expression, frame=frame, role=browser)
 
 
 def main() -> None:

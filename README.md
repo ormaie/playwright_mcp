@@ -58,6 +58,9 @@ codex plugin add invisible-playwright-mcp@oss-invisible
 gemini extensions install https://github.com/oss-invisible/playwright_mcp
 ```
 
+The version is `<engine>.<server>.<fix>`: the first number is the Firefox engine it runs on (`firefox-N`),
+and it installs only an `invisible-playwright` of the same number.
+
 ### 2. Standalone: the web UI
 
 We bring the interface, you bring an [OpenRouter](https://openrouter.ai) key.

@@ -194,7 +194,8 @@ jobs:
       - name: the bundle packs, holds only the server, and runs
         run: |
           set -euo pipefail
-          curl -LsSf https://astral.sh/uv/install.sh | sh
+          curl -LsSf --retry 4 --retry-all-errors -o "$RUNNER_TEMP/uv-install.sh" https://astral.sh/uv/install.sh
+          sh "$RUNNER_TEMP/uv-install.sh"
           export PATH="$HOME/.local/bin:$PATH"
           npx -y @anthropic-ai/mcpb validate .
           python scripts/pack_bundle.py --output /tmp/bundle

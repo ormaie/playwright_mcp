@@ -96,7 +96,12 @@ jobs:
         run: |
           set -euo pipefail
           repo="${{ github.repository }}"
-          git clone "https://x-access-token:${WIKI_PUSH_TOKEN}@github.com/${repo}.wiki.git" wiki
+          for attempt in 1 2 3 4; do
+            git clone "https://x-access-token:${WIKI_PUSH_TOKEN}@github.com/${repo}.wiki.git" wiki && break
+            [ "$attempt" = 4 ] && exit 1
+            rm -rf wiki
+            sleep 10
+          done
           # wipe old generated pages (keep .git) so deletions propagate
           find wiki -maxdepth 1 -name '*.md' -delete
           cp wiki_build/*.md wiki/
@@ -108,5 +113,9 @@ jobs:
             echo "wiki already up to date"
           else
             git commit -m "docs: sync wiki from docs/ (${{ github.ref_name }})"
-            git push origin HEAD:master
+            for attempt in 1 2 3 4; do
+              git push origin HEAD:master && break
+              [ "$attempt" = 4 ] && exit 1
+              sleep 10
+            done
           fi

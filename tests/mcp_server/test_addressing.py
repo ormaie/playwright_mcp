@@ -20,12 +20,13 @@ from invisible_playwright_mcp.mcp import server
 NOT_DRIVING_A_PAGE = {"browser_open", "browser_close", "browser_list", "browser_status",
                       "browser_network", "browser_network_clear"}
 
-#: The doors to a page. All three end in the same `Work._act`, which is where
+#: The doors to a page. All four end in the same `Work._act`, which is where
 #: "what a browser has to be before a tool may use it" is known: `acting` for
-#: what drives the page and queues behind its input, `reading` for what only
-#: reads it and does not queue, `typing` for the one action that may outlast
-#: its call.
-FUNNEL = {"acting", "reading", "typing"}
+#: what drives the page and queues behind its input, `scripting` for a script
+#: of the caller's, which queues the same way and whose answer stays the
+#: script's JSON, `reading` for what only reads the page and does not queue,
+#: `typing` for the one action that may outlast its call.
+FUNNEL = {"acting", "scripting", "reading", "typing"}
 
 #: What a tool may reach on `work`. Everything that drives a page goes through
 #: the funnel; nothing reaches the sessions or the dicts behind it.
